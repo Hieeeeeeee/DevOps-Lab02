@@ -1,0 +1,78 @@
+name: Lab 02 Docker verification
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - server.js
+      - package.json
+      - setup-dev-env.ps1
+      - .github/workflows/verify.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lab02-docker
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify PowerShell bootstrap and idempotence
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $script = Join-Path $PWD 'setup-dev-env.ps1'
+          Push-Location $env:RUNNER_TEMP
+          try {
+            & $script -ProjectPath './lab02-bootstrap'
+            foreach ($entry in 'src','tests','docs','.git','.gitignore') {
+              if (!(Test-Path -LiteralPath "./lab02-bootstrap/$entry")) {
+                throw "Missing $entry in fixture"
+              }
+            }
+            $ignore = './lab02-bootstrap/.gitignore'
+            Add-Content -LiteralPath $ignore -Value '# preserve local changes'
+            $before = (Get-FileHash -LiteralPath $ignore).Hash
+            & $script -ProjectPath './lab02-bootstrap'
+            if ((Get-FileHash -LiteralPath $ignore).Hash -ne $before) {
+              throw '.gitignore was changed by the second bootstrap'
+            }
+            'PASS PowerShell bootstrap and existing .gitignore'
+          } finally { Pop-Location }
+      - name: Build image and verify container HTTP
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker version
+          docker build --tag devops-lab02:ci .
+          docker run --detach --name devops-lab02-ci --publish 127.0.0.1:3000:3000 devops-lab02:ci
+          curl --fail --silent --show-error --max-time 3 --retry 12 --retry-all-errors \
+            http://127.0.0.1:3000/ -o "$RUNNER_TEMP/lab02-response.json"
+          node - "$RUNNER_TEMP/lab02-response.json" <<'NODE'
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          const result = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+          assert.equal(result.message, 'Hello from Docker!');
+          assert.equal(result.platform, 'linux');
+          assert.match(result.node_version, /^v22\./);
+          assert.ok(!Number.isNaN(Date.parse(result.timestamp)));
+          console.log('PASS API response from Linux Docker container', result);
+          NODE
+          test "$(curl --silent --show-error --max-time 3 --output /dev/null --write-out '%{http_code}' http://127.0.0.1:3000/not-found)" = 404
+          docker ps --filter name=devops-lab02-ci
+      - name: Diagnose and remove container
+        if: always()
+        shell: bash
+        run: |
+          docker logs devops-lab02-ci || true
+          docker rm -f devops-lab02-ci || true
