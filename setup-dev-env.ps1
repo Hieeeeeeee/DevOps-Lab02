@@ -27,7 +27,7 @@ if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
     throw 'Can Git de khoi tao du an'
 }
 
-$root = [System.IO.Path]::GetFullPath($ProjectPath)
+$root = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ProjectPath)
 foreach ($directory in @('src', 'tests', 'docs')) {
     New-Item -ItemType Directory -Path (Join-Path $root $directory) -Force | Out-Null
 }
